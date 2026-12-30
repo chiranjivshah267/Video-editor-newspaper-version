@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TextBehind Studio</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Oswald:wght@500;700&family=PT+Serif:ital,wght@0,400;0,700;1,400&display=swap">
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#131211;color:#f0e9d8;font:15px/1.4 system-ui,sans-serif}
@@ -19,6 +20,8 @@ input[type=text],textarea{width:100%;margin-bottom:6px}
 #seek{flex:1}
 #status{color:#ffd728;min-height:20px}
 small{color:#a89f8a}
+label.f{display:block;font-size:12px;color:#a89f8a;margin-bottom:6px}label.f textarea,label.f input{margin:2px 0 0;font-size:16px;color:#f0e9d8}
+#script{font-size:16px}
 </style>
 </head>
 <body>
@@ -37,9 +40,8 @@ small{color:#a89f8a}
   <input id="file" type="file" accept="image/*,video/*">
   <h2>Filter</h2>
   <div class="row" id="filters"></div>
-  <h2>Filter text</h2>
-  <input type="text" id="title" placeholder="Big title (leave empty for default)">
-  <input type="text" id="sub" placeholder="Small lines, separated by |">
+  <h2>Your text <small>(an empty box prints nothing)</small></h2>
+  <div id="fields"></div>
   <h2>Highlighted lyrics / script</h2>
   <textarea id="script" rows="5" placeholder="Type what is spoken, one line per sentence. You can also paste SRT or LRC timings."></textarea>
   <div class="row">
@@ -53,6 +55,7 @@ small{color:#a89f8a}
   <div class="row">
     <button id="png" disabled>Save image</button>
     <button id="rec" disabled>Export video</button>
+    <button id="share" hidden>Save / share video</button>
   </div>
   <small>Video export records in real time. Keep this tab open and visible.</small>
 </section>
@@ -62,12 +65,38 @@ small{color:#a89f8a}
 const $=id=>document.getElementById(id);
 const view=$('view'),ctx=view.getContext('2d'),statusEl=$('status');
 const mk=()=>document.createElement('canvas');
-const frame=mk(),person=mk(),maskC=mk(),tmp=mk();
-const NAMES=['Original','Letters','Magazine','Ground words','Motion trail','Torn paper','Race stats','Word body'];
-let filter=2,media=null,isVideo=false,segmenter=null,words=[],lines=[],box=null,tapIndex=-1,recorder=null,audio=null,busy=false;
+// canvases are reused: iOS Safari runs out of memory if new ones are made per frame
+const frame=mk(),person=mk(),maskC=mk(),tmp=mk(),layerA=mk(),layerB=mk();
+let filter=0,media=null,isVideo=false,segmenter=null,words=[],lines=[],box=null,tapIndex=-1,recorder=null,audio=null,busy=false,cropX=.5,cropY=.5,lastFile=null;
 
-NAMES.forEach((n,i)=>{const b=document.createElement('button');b.textContent=n;b.className=i===filter?'on':'';
-  b.onclick=()=>{filter=i;[...$('filters').children].forEach((c,j)=>c.className=j===i?'on':'');draw()};$('filters').append(b)});
+/* ---------- templates and their text boxes ---------- */
+const DATE='TUESDAY, 29 DECEMBER 2026';
+const BLOCKS='Find your why\nA clear goal gets you\nout of bed on cold days.\n\nTrust yourself\nEvery finished kilometre\nis proof that you can.';
+const BLOCKS2='Start moving\nBig plans grow from\nsmall, steady steps.\n\nGet better daily\nBeat yesterday, not\nthe person beside you.';
+const TEMPLATES=[
+ ['Newspaper',{Masthead:'THE MORNING RUN',Date:DATE,Edition:'DREAM EDITION',Kicker:'ONE STEP AT A TIME','Word behind you':'DREAM','Second word':'BIG.','Story blocks':BLOCKS+'\n\n'+BLOCKS2,'Bottom line':'Keep running. The finish line is waiting.'}],
+ ['Torn paper',{Masthead:'THE MORNING RUN',Date:DATE,Edition:'DREAM EDITION',Kicker:'ONE STEP AT A TIME','Big word':'DREAM','Second word':'BIG.','Story blocks':BLOCKS+'\n\n'+BLOCKS2,'Sign off':'Keep running.\nThe finish line is waiting.'}],
+ ['Magazine',{'Top line':DATE+' ▪ SPECIAL DREAM EDITION',Masthead:'THE MORNING','Word behind you':'RUN','Red headline':'DREAM\nBIG','Black headline':'ONE STEP\nAT A TIME','Left blocks':BLOCKS,'Right blocks':BLOCKS2+'\n\nTHE FINISH\nLINE IS\nWAITING'}],
+ ['Finisher card',{Title:'THE MORNING RUN • FINISHER',Date:DATE,Distance:'10.0',Unit:'KM',Time:'48:24',Pace:'4:50',Bib:'#08',Footer:'DREAM BIG ▪ ONE STEP AT A TIME'}],
+ ['Motion words',{'Lines (one per row)':'ONE MORE KM\nKEEP GOING\nONE STEP AT A TIME\nSPEED\nDREAM BIG\nPUSH'}],
+ ['Ground words',{'Big words (one per row)':'KEEP\nGOING','Small line 1':'ONE STEP AT A TIME','Small line 2':'DREAM BIG.'}],
+ ['Letters',{Title:'THE MORNING RUN','Date line':DATE+' • DREAM BIG','Cut-out word':'RUN',Headline:'ONE STEP AT A TIME','Lines':'Every finished kilometre is proof that you can.\nKeep running. The finish line is waiting.'}],
+ ['Word body',{'Words or phrases (one per row)':'DREAM BIG\nONE STEP AT A TIME\nKEEP GOING\nONE MORE KM\nTRUST YOURSELF\nFIND YOUR WHY\nSTART MOVING\nBEAT YESTERDAY\nPACE\nFOCUS\nENDURANCE\nJUST RUN'}]
+];
+const values=TEMPLATES.map(t=>({...t[1]}));
+const V=k=>values[filter][k]||'';
+function showFields(){
+  $('fields').textContent='';
+  for(const [k,v] of Object.entries(values[filter])){
+    const def=TEMPLATES[filter][1][k],l=document.createElement('label'),i=document.createElement(def.includes('\n')?'textarea':'input');
+    l.className='f';l.textContent=k;if(i.tagName==='TEXTAREA')i.rows=Math.min(7,def.split('\n').length);else i.type='text';
+    i.value=v;i.oninput=()=>{values[filter][k]=i.value;draw()};l.append(i);$('fields').append(l)}
+}
+TEMPLATES.forEach(([n],i)=>{const b=document.createElement('button');b.textContent=n;b.className=i===filter?'on':'';
+  b.onclick=()=>{filter=i;[...$('filters').children].forEach((c,j)=>c.className=j===i?'on':'');showFields();draw()};$('filters').append(b)});
+showFields();
+const clearBtn=document.createElement('button');clearBtn.textContent='Clear all text';
+clearBtn.onclick=()=>{for(const k in values[filter])values[filter][k]='';showFields();draw()};$('fields').after(clearBtn);
 
 /* ---------- person cutout ---------- */
 async function loadModel(){
@@ -94,10 +123,11 @@ function bounds(m){
   for(let y=0;y<m.h;y++)for(let x=0;x<m.w;x++)if(m.data[y*m.w+x]>.5){x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y)}
   return x1<0?null:{x:x0/m.w,y:y0/m.h,w:(x1-x0+1)/m.w,h:(y1-y0+1)/m.h};
 }
+let prev=null;
 function cutout(){
   const W=frame.width,H=frame.height;
   // pass 1 finds the person, pass 2 zooms in for cleaner edges
-  const first=bounds(segment(0,0,W,H));
+  const first=isVideo&&prev?prev:bounds(segment(0,0,W,H));
   let rx=0,ry=0,rw=W,rh=H;
   if(first){const px=first.w*.15+.03,py=first.h*.08+.02;
     rx=Math.max(0,first.x-px)*W;ry=Math.max(0,first.y-py)*H;
@@ -112,102 +142,175 @@ function cutout(){
   p.drawImage(maskC,rx,ry,rw,rh);
   p.globalCompositeOperation='source-in';p.drawImage(frame,0,0);
   const b=bounds(m);
+  prev=b?{x:(rx+b.x*rw)/W,y:(ry+b.y*rh)/H,w:b.w*rw/W,h:b.h*rh/H}:null;
   box=b?{x:(rx+b.x*rw)/W,y:(ry+b.y*rh)/H,w:b.w*rw/W,h:b.h*rh/H}:{x:.4,y:.3,w:.2,h:.6};
 }
 
-/* ---------- filters ---------- */
-const INK='#191614',PAPER='#f0e9d8',RED='#aa1e19';
-function font(g,px,fam,style){g.font=`${style||'bold'} ${px}px ${fam||'Georgia,serif'}`}
-// draw text stretched to fill a rectangle
-function stretch(g,s,x,y,w,h){
-  g.save();font(g,100,'Impact,"Arial Narrow",Arial,sans-serif');g.textAlign='left';g.textBaseline='alphabetic';
+/* ---------- filters ----------
+   All layouts use a 1450 x 2576 design space (9:16). */
+const W=1450,H=2576,RED='#b01e23',INK='#161412',PAPER='#f0ece1',NAVY='#1c2b3c',GOLD='#c6a35a';
+const SERIF='"PT Serif",Georgia,serif',COND='Oswald,"Arial Narrow","Roboto Condensed",sans-serif';
+const rows=k=>V(k).split('\n').map(x=>x.trim()).filter(Boolean);
+const font=(g,px,fam,st)=>g.font=`${st||'700'} ${px}px ${fam}`;
+function T(g,s,x,y,px,color,o={}){ // one line, shrunk to fit o.w
+  if(!s)return;font(g,px,o.f||SERIF,o.s);const m=g.measureText(s).width;
+  if(o.w&&m>o.w)font(g,px*o.w/m,o.f||SERIF,o.s);
+  g.fillStyle=color;g.textAlign=o.a||'left';g.textBaseline=o.b||'alphabetic';g.fillText(s,x,y);
+}
+function stretch(g,s,x,y,w,h,fam){ // fill a rectangle with a word
+  if(!s)return;g.save();font(g,200,fam||SERIF);g.textAlign='left';g.textBaseline='alphabetic';
   const m=g.measureText(s),th=m.actualBoundingBoxAscent+m.actualBoundingBoxDescent;
   g.translate(x,y);g.scale(w/m.width,h/th);g.fillText(s,0,m.actualBoundingBoxAscent);g.restore();
 }
-function text(g,s,x,y,px,color,align,fam,style,maxW){
-  font(g,px,fam,style);g.fillStyle=color;g.textAlign=align||'left';g.textBaseline='middle';g.fillText(s,x,y,maxW);
+const rule=(g,x,y,w,h,c)=>{g.fillStyle=c||INK;g.fillRect(x,y,w,h)};
+function rnd(seed){return()=>(seed=(seed*16807)%2147483647)/2147483647}
+function layer(c){if(c.width!==W||c.height!==H){c.width=W;c.height=H}const g=c.getContext('2d');
+  g.setTransform(1,0,0,1,0,0);g.globalCompositeOperation='source-over';g.globalAlpha=1;g.clearRect(0,0,W,H);return g}
+// cover-fit the source into 9:16, keeping the person in view
+function cover(g,img){const k=Math.max(W/img.width,H/img.height),w=img.width*k,h=img.height*k;
+  g.drawImage(img,Math.min(0,Math.max(W-w,W/2-cropX*w)),Math.min(0,Math.max(H-h,H/2-cropY*h)),w,h)}
+const photo=g=>cover(g,frame),front=g=>cover(g,person);
+function wash(g,a1,a2){const gr=g.createLinearGradient(0,0,0,H);gr.addColorStop(0,`rgba(242,236,222,${a1})`);
+  gr.addColorStop(.55,`rgba(242,236,222,${a2})`);gr.addColorStop(1,'rgba(242,236,222,0)');g.fillStyle=gr;g.fillRect(0,0,W,H)}
+// blocks separated by blank lines: first row is the heading
+function blocks(g,text,x,y,w,o={}){
+  for(const b of text.split(/\n\s*\n/)){const r=b.split('\n').filter(s=>s.trim());if(!r.length)continue;
+    T(g,r[0],x,y,o.hp||66,INK,{w,a:o.a,f:o.f});y+=(o.hp||66)*1.12;
+    for(const l of r.slice(1)){const caps=l===l.toUpperCase()&&/[A-Z]/.test(l),px=caps?(o.hp||66):(o.bp||56);T(g,l,x,y,px,INK,{w,a:o.a,f:o.f,s:caps?'700':'400'});y+=px*1.18}
+    y-=12;rule(g,o.a==='right'?x-(o.rw||w):x,y,o.rw||w,3);y+=(o.gap||100)}
 }
-const T=d=>$('title').value.trim()||d;
-const S=d=>$('sub').value.trim()?$('sub').value.split('|').map(s=>s.trim()):d;
+
+const DRAW=[
+function newspaper(g){
+  photo(g);wash(g,.75,.45);
+  rule(g,48,50,1354,10);T(g,V('Masthead'),725,205,168,INK,{a:'center',w:1340});
+  rule(g,48,235,1354,4);T(g,V('Date'),48,290,38,INK,{s:'400',w:800});T(g,V('Edition'),1402,290,38,INK,{a:'right',s:'400',w:500});rule(g,48,312,1354,4);
+  T(g,V('Kicker'),725,420,64,INK,{a:'center',s:'italic 400',w:1300});
+  g.fillStyle=RED;stretch(g,V('Word behind you'),48,475,1354,485);
+  T(g,V('Second word'),48,1250,270,INK,{w:740});rule(g,48,1308,745,8);
+  blocks(g,V('Story blocks'),48,1400,745,{hp:58,bp:50,gap:80});
+  front(g);
+  if(V('Bottom line')){rule(g,0,2440,W,136,'rgba(22,20,18,.93)');T(g,V('Bottom line'),725,2508,58,PAPER,{a:'center',b:'middle',s:'italic 400',w:1340})}
+},
+function torn(g){
+  photo(g);const r=rnd(11),edge=[];
+  for(let y=-20;y<=H+20;y+=26){const x=y<1900?1140-y*.2:760-(y-1900)*.03;edge.push([x+(r()-.5)*46,y])}
+  const path=dx=>{g.beginPath();g.moveTo(0,-20);for(const [x,y] of edge)g.lineTo(x+dx,y);g.lineTo(0,H+20);g.closePath()};
+  g.save();g.shadowColor='rgba(0,0,0,.5)';g.shadowBlur=45;g.shadowOffsetX=18;path(16);g.fillStyle='#fff';g.fill();g.restore();
+  path(16);g.fillStyle='#fbfaf6';g.fill();path(-12);g.fillStyle=PAPER;g.fill();
+  g.save();path(-12);g.clip();
+  for(let i=0;i<2600;i++){g.fillStyle=`rgba(90,75,50,${r()*.09})`;g.fillRect(r()*1150,r()*H,2+r()*4,2)}
+  rule(g,48,50,1354,10);T(g,V('Masthead'),62,205,150,INK,{w:990});
+  rule(g,48,235,1354,4);T(g,V('Date'),48,290,38,INK,{s:'400',w:560});T(g,V('Edition'),1030,290,38,INK,{a:'right',s:'400',w:400});rule(g,48,312,1354,4);
+  T(g,V('Kicker'),990,420,64,INK,{a:'right',s:'italic 400',w:930});
+  g.fillStyle=RED;stretch(g,V('Big word'),48,475,900,485);
+  T(g,V('Second word'),48,1245,260,INK,{w:640});rule(g,48,1308,600,6);
+  blocks(g,V('Story blocks'),48,1395,560,{hp:58,bp:50,gap:80});
+  rows('Sign off').forEach((l,i)=>T(g,l,48,2430+i*66,54,INK,{s:'italic 400',w:640}));
+  g.restore();
+  for(let i=0;i<46;i++){const y=r()*H,x=(y<1900?1140-y*.2:760)+r()*230,sz=10+r()*r()*60;
+    g.save();g.translate(x,y);g.rotate(r()*6);g.shadowColor='rgba(0,0,0,.35)';g.shadowBlur=14;g.shadowOffsetY=8;
+    g.fillStyle=r()>.5?'#fbfaf6':'#e4dfd2';g.beginPath();g.moveTo(-sz,-sz*r());g.lineTo(sz*r(),-sz*.6);g.lineTo(sz,sz*r()*.5);g.lineTo(-sz*r(),sz*.6);g.fill();g.restore()}
+  front(g);
+},
+function magazine(g){
+  photo(g);wash(g,.9,.35);
+  T(g,V('Top line'),725,115,52,INK,{a:'center',f:COND,s:'500',w:1300});if(V('Top line'))rule(g,70,143,1310,4);
+  g.fillStyle='#0d0c0b';stretch(g,V('Masthead'),70,195,1310,188);
+  g.fillStyle=RED;stretch(g,V('Word behind you'),70,432,1310,530);
+  front(g);
+  g.save();g.shadowColor='rgba(250,238,200,.95)';g.shadowBlur=28;
+  let y=1240;for(const l of rows('Red headline')){T(g,l,70,y,160,RED,{f:COND,w:390});y+=150}
+  y-=25;for(const l of rows('Black headline')){T(g,l,70,y,90,INK,{f:COND,w:390});y+=98}
+  if(rows('Black headline').length)rule(g,70,y-40,170,4);
+  blocks(g,V('Left blocks'),70,Math.max(1700,y+80),390,{f:COND,hp:66,bp:42,rw:170,gap:105});
+  const c=box?box.x+box.w/2:.5,o={f:COND,hp:62,bp:40,rw:170,gap:90};
+  if(c>.6)blocks(g,V('Right blocks'),500,1240,350,o);
+  else if(c<.4)blocks(g,V('Right blocks'),1010,1240,370,o);
+  else blocks(g,V('Right blocks'),1380,1160,410,{...o,a:'right',hp:72,bp:46});
+  g.restore();
+},
+function finisher(g){
+  g.fillStyle='#f3f1ea';g.fillRect(0,0,W,H);
+  g.save();g.beginPath();g.rect(650,1000,752,1405);g.clip();photo(g);
+  const fade=g.createLinearGradient(0,1000,0,1600);fade.addColorStop(0,'#f3f1ea');fade.addColorStop(1,'rgba(243,241,234,0)');
+  g.fillStyle=fade;g.fillRect(650,1000,752,600);g.restore();
+  rule(g,70,70,1310,6,NAVY);T(g,V('Title'),725,198,120,NAVY,{a:'center',f:COND,w:1310});rule(g,70,234,1310,6,NAVY);
+  rule(g,70,270,1310,147,RED);T(g,V('Date'),725,346,110,'#fff',{a:'center',b:'middle',f:COND,w:1250});
+  const panel=(y,h,w,c,label,val,unit)=>{rule(g,70,y,w,h,c);
+    g.fillStyle=GOLD;for(let i=0;i<7;i++){g.globalAlpha=.2+i*.13;const x=70+w-345+i*48;g.beginPath();
+      g.moveTo(x,y);g.lineTo(x+28,y);g.lineTo(x+70,y+48);g.lineTo(x+28,y+96);g.lineTo(x,y+96);g.lineTo(x+42,y+48);g.fill()}g.globalAlpha=1;
+    if(!val)return;T(g,label,100,y+95,82,'#fff',{f:COND});
+    font(g,400,COND);const vw=Math.min(g.measureText(val).width,unit?590:Math.min(w-90,790));
+    T(g,val,95,y+h-42,400,'#fff',{f:COND,w:vw});T(g,unit,115+vw,y+h-42,170,'#fff',{f:COND,w:w-vw-70})};
+  panel(452,508,1310,RED,'DISTANCE:',V('Distance'),V('Unit'));
+  panel(994,445,1310,NAVY,'TIME:',V('Time'));
+  panel(1474,438,868,RED,'PACE:',V('Pace'),'/KM');
+  panel(1946,428,585,RED,'BIB:',V('Bib'));
+  rule(g,70,2404,1310,104,RED);T(g,V('Footer'),725,2458,66,'#fff',{a:'center',b:'middle',f:COND,w:1250});
+  front(g);
+},
+function motion(g,t){
+  photo(g);const l=rows('Lines (one per row)');if(!l.length)return front(g);
+  const step=Math.min(230,1150/l.length),colors=['#ff6b6b','#ffffff','#ffb26b','#bfe3ff'];
+  const wave=(x,y)=>y+Math.sin(x/190-t*3)*34;
+  for(let i=0;i<=l.length;i++){g.strokeStyle=colors[i%4];
+    for(let j=0;j<7;j++){g.globalAlpha=.85-j*.09;g.lineWidth=4;g.beginPath();
+      for(let x=200;x<=1080;x+=30){const y=wave(x,690+i*step+j*11);x===200?g.moveTo(x,y):g.lineTo(x,y)}g.stroke()}}
+  g.globalAlpha=1;
+  l.forEach((s,i)=>{const q=layer(layerA);q.shadowColor='rgba(60,30,10,.75)';q.shadowBlur=24;
+    const px=step*.82;T(q,s,900,700+i*step+px,px,'#fff',{a:'right',f:COND,w:800});
+    for(let x=0;x<1000;x+=8)g.drawImage(layerA,x,0,8,H,x,wave(x,0),8,H)});
+  front(g);
+},
+function ground(g){
+  photo(g);
+  g.save();g.translate(620,1180);g.rotate(-.07);
+  T(g,V('Small line 1'),0,0,60,'#3a3020',{a:'center',f:COND,w:620});T(g,V('Small line 2'),40,86,96,'#3a3020',{a:'center',f:COND,w:640});g.restore();
+  const l=rows('Big words (one per row)');
+  if(l.length){const q=layer(layerA),h=760/l.length;
+    l.forEach((s,i)=>{q.save();q.translate(150,1750+i*h);q.transform(1,0,-.2,1,0,0);q.fillStyle='#f4f2ea';
+      stretch(q,s,i?0:230,0,i?1280:860,h*.82,COND);q.restore()});
+    const r=rnd(5);q.globalCompositeOperation='destination-out';
+    for(let i=0;i<9000;i++){q.globalAlpha=.25+r()*.5;q.save();q.translate(r()*W,1700+r()*876);q.rotate(r()*3);q.fillRect(0,0,4+r()*18,3);q.restore()}
+    g.drawImage(layerA,0,0)}
+  front(g);
+},
+function letters(g){
+  const q=layer(layerA);q.fillStyle='#000';stretch(q,V('Cut-out word'),95,380,1260,1815,COND);
+  q.globalCompositeOperation='source-in';photo(q);
+  g.fillStyle='#f4f4ee';g.fillRect(0,0,W,H);g.drawImage(layerA,0,0);
+  T(g,V('Title'),725,190,100,INK,{a:'center',w:1300});T(g,V('Date line'),725,252,44,INK,{a:'center',s:'400',w:1300});
+  T(g,V('Headline'),725,2340,80,INK,{a:'center',w:1300});
+  rows('Lines').forEach((l,i)=>T(g,l,725,2410+i*64,52,INK,{a:'center',s:'400',w:1300}));
+},
+function wordbody(g){
+  g.fillStyle='#f3ede0';g.fillRect(0,0,W,H);
+  const list=rows('Words or phrases (one per row)');
+  if(!list.length)return;
+  if(wordKey!==list.join('|')+document.fonts.status){wordKey=list.join('|')+document.fonts.status;
+    const q=layer(layerB),r=rnd(7);q.textBaseline='top';q.fillStyle='#000';
+    // columns of words, some running vertically, packed edge to edge
+    for(let cx=0;cx<W;){const cw=150+r()*130,vert=r()>.5;q.save();q.beginPath();q.rect(cx,0,cw,H);q.clip();
+      if(vert){q.translate(cx,H);q.rotate(-Math.PI/2)}else q.translate(cx,0);
+      const along=vert?H:cw,across=vert?cw:H;
+      for(let y=0;y<across;){const px=20+r()*r()*62;font(q,px,COND);
+        for(let x=-r()*60;x<along;){const s=list[Math.floor(r()*list.length)];q.fillText(s,x,y);x+=q.measureText(s).width+px*.25}
+        y+=px*1.04}
+      q.restore();cx+=cw+2}}
+  const q=layer(layerA),b=box||{x:0,y:0,w:1,h:1},k=Math.max(W/person.width,H/person.height);
+  const s=Math.min(H*.86/(b.h*person.height),W*.88/(b.w*person.width));
+  const place=c=>c.drawImage(person,W/2-(b.x+b.w/2)*person.width*s,H/2-(b.y+b.h/2)*person.height*s,person.width*s,person.height*s);
+  place(q);q.globalCompositeOperation='source-atop';
+  q.fillStyle='rgba(60,20,0,.4)';q.fillRect(0,0,W,H);
+  q.globalCompositeOperation='destination-in';q.drawImage(layerB,0,0);
+  g.globalAlpha=.55;place(g);g.globalAlpha=1;g.drawImage(layerA,0,0);g.drawImage(layerA,0,0);
+}];
+let wordKey='';
 
 function render(g,t){
-  const W=view.width,H=view.height,u=Math.min(W,H*9/16)/100;
-  const left=box&&box.x+box.w/2>.5,sx=left?W*.05:W*.95,al=left?'left':'right';
-  const put=()=>g.drawImage(person,0,0);
-  g.save();g.drawImage(frame,0,0);
-  if(filter===1){
-    g.fillStyle=PAPER;g.fillRect(0,0,W,H);
-    const m=mk();m.width=W;m.height=H;const q=m.getContext('2d');
-    stretch(q,T('RUN'),W*.04,H*.15,W*.92,H*.72);
-    q.globalCompositeOperation='source-in';q.drawImage(frame,0,0);
-    g.drawImage(m,0,0);put();
-    const s=S(['ONE MORE KM','keep showing up']);
-    text(g,s[0]||'',W/2,H*.08,u*9,INK,'center',null,null,W*.9);
-    text(g,s[1]||'',W/2,H*.94,u*5,INK,'center',null,'italic',W*.9);
-  }else if(filter===2){
-    g.fillStyle='#fff';stretch(g,T('RUNNER'),W*.03,H*.1,W*.94,H*.2);put();
-    text(g,'THE MORNING ISSUE',W/2,H*.055,u*4.5,INK,'center','Arial,sans-serif');
-    S(['21 KM','SHOW UP','BREATHE']).slice(0,4).forEach((s,i)=>{
-      g.shadowColor='rgba(255,255,255,.8)';g.shadowBlur=u*2;
-      text(g,s,sx,H*(.45+i*.12),u*7,INK,al,'Arial,sans-serif',null,W*.4)});
-  }else if(filter===3){
-    // words laid flat on the ground: each thin row is wider the closer it is
-    const words2=T('KEEP GOING').split(' '),c=mk();c.width=1000;c.height=Math.max(1,words2.length)*250;
-    const q=c.getContext('2d');q.fillStyle='rgba(255,255,255,.92)';
-    words2.forEach((w,i)=>stretch(q,w,40,i*250+20,920,210));
-    const top=H*.55,hh=H*.42,n=160;
-    for(let i=0;i<n;i++){const k=i/n,w=W*(.55+.65*k);
-      g.drawImage(c,0,k*c.height,c.width,c.height/n,(W-w)/2,top+k*hh,w,hh/n+1)}
-    put();
-  }else if(filter===4){
-    const s=T('one more km'),px=u*4.5,edge=box?(box.x+(left?0:box.w))*W:W/2,dir=left?-1:1;
-    font(g,px,'Arial,sans-serif','italic bold');const tw=g.measureText(s).width+px;
-    for(let i=0;i<8;i++)for(let j=0;j<4;j++){
-      const x=edge+dir*(j*tw+((i%2)*px*2)+((t*u*14)%tw)*(j<3));
-      g.globalAlpha=Math.max(.12,1-j*.28);
-      g.shadowColor='rgba(0,0,0,.6)';g.shadowBlur=4;
-      text(g,s,x,H*(.27+i*.08),px,'#fff',left?'right':'left','Arial,sans-serif','italic bold')}
-    g.globalAlpha=1;g.shadowBlur=0;put();
-  }else if(filter===5){
-    const edgeX=y=>{const base=box?(left?box.x+box.w*.15:box.x+box.w*.85):.6;
-      const f=Math.min(.7,Math.max(.3,left?base:1-base));
-      return (left?f*W:W-f*W)+Math.sin(y/H*9)*u*5+((Math.round(y/(u*2.5))*37)%11-5)*u*.45};
-    g.beginPath();g.moveTo(left?0:W,0);for(let y=0;y<=H+u*2.5;y+=u*2.5)g.lineTo(edgeX(y),y);
-    g.lineTo(left?0:W,H);g.closePath();
-    g.save();g.shadowColor='rgba(0,0,0,.55)';g.shadowBlur=u*4;g.fillStyle=PAPER;g.fill();g.restore();
-    g.strokeStyle='#fff';g.lineWidth=u*1.2;g.stroke();
-    let pw=W;for(let y=0;y<=H;y+=u*2.5)pw=Math.min(pw,left?edgeX(y):W-edgeX(y));
-    const x=left?u*4:W-pw+u*2,w=pw-u*7,s=S(['BREAKING','LIMITS']);
-    text(g,T('THE DAILY STRIDE'),x,H*.05,u*6,INK,'left',null,null,w);
-    g.fillStyle=INK;g.fillRect(x,H*.08,w,u*.6);
-    text(g,s[0]||'',x,H*.14,u*10,RED,'left',null,null,w);
-    text(g,s[1]||'',x,H*.21,u*11,INK,'left',null,null,w);
-    const body=('The field was quiet and the air still cool when the first lap began. One step led to another, and the legs slowly found their rhythm. Some mornings feel heavy and some feel light, but each one counts. ').repeat(6).split(' ');
-    font(g,u*3,null,'normal');g.fillStyle='#46413c';let line='',y=H*.28;
-    for(const wd of body){if(g.measureText(line+wd).width>w){g.fillText(line,x,y);y+=u*4;line=''}line+=wd+' ';if(y>H*.96)break}
-    put();
-  }else if(filter===6){
-    g.fillStyle='rgba(10,20,30,.35)';g.fillRect(0,0,W,H);
-    g.fillStyle='#ffd728';stretch(g,T('21.1'),W*.04,H*.15,W*.92,H*.28);put();
-    text(g,'HALF MARATHON',W/2,H*.075,u*9,'#fff','center','Arial,sans-serif',null,W*.9);
-    const v=S(['21.1 km','--:--:--','-:-- /km']);
-    ['DISTANCE','TIME','PACE'].forEach((l,i)=>{
-      text(g,l,sx,H*(.56+i*.11),u*4,'#ffd728',al,'Arial,sans-serif');
-      text(g,v[i]||'',sx,H*(.60+i*.11),u*8,'#fff',al,'Arial,sans-serif',null,W*.45)});
-  }else if(filter===7){
-    g.fillStyle=PAPER;g.fillRect(0,0,W,H);
-    const c=mk();c.width=W;c.height=H;const q=c.getContext('2d');
-    q.drawImage(person,0,0);q.globalCompositeOperation='source-atop';
-    q.fillStyle='rgba(0,0,0,.45)';q.fillRect(0,0,W,H);
-    const w=mk();w.width=W;w.height=H;const r=w.getContext('2d');
-    const row=(T('RUN DREAM BREATHE FOCUS BELIEVE MOVE')+' ').repeat(12),px=u*2.2;
-    font(r,px,'Arial,sans-serif');r.textBaseline='top';
-    for(let i=0,y=0;y<H;i++,y+=px)r.fillText(row,-(i%7)*px*1.7,y);
-    r.globalCompositeOperation='source-in';r.filter='brightness(1.5)';r.drawImage(person,0,0);
-    q.drawImage(w,0,0);g.drawImage(c,0,0);
-    const s=S(['MADE OF','MILES']);
-    text(g,s[0]||'',u*5,H*.09,u*9,INK);text(g,s[1]||'',u*5,H*.14,u*9,RED);
-  }
+  g.save();g.setTransform(view.width/W,0,0,view.height/H,0,0);
+  DRAW[filter](g,t);
   g.restore();
   if($('showLyrics').checked)drawLyrics(g,t);
 }
@@ -296,18 +399,16 @@ $('tap').onclick=tap;
 addEventListener('keydown',e=>{if(e.code==='Space'&&tapIndex>=0){e.preventDefault();tap()}});
 
 /* ---------- media ---------- */
-function size(w,h){const k=Math.min(1,1280/Math.max(w,h));
-  view.width=frame.width=Math.round(w*k/2)*2;view.height=frame.height=Math.round(h*k/2)*2}
+function size(w,h,max){const k=Math.min(1,max/Math.max(w,h));
+  frame.width=Math.round(w*k/2)*2;frame.height=Math.round(h*k/2)*2}
 function grab(){frame.getContext('2d').drawImage(media.el,0,0,frame.width,frame.height);cutout()}
-function draw(){
-  if(!media||!segmenter)return;
-  render(ctx,isVideo?media.el.currentTime:0);
-}
+function draw(){if(media&&segmenter)render(ctx,isVideo?media.el.currentTime:0)}
 let lastT=-1;
 function loop(){
   if(media&&isVideo&&segmenter){
     const t=media.el.currentTime;
-    if(t!==lastT&&media.el.readyState>=2){lastT=t;grab();draw()}
+    if(t!==lastT&&media.el.readyState>=2){lastT=t;
+      try{grab();draw()}catch(e){statusEl.textContent='Video error: '+e.message}}
     $('seek').value=t/media.el.duration*1000||0;
     $('time').textContent=Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0');
     $('play').textContent=media.el.paused?'Play':'Pause';
@@ -315,49 +416,68 @@ function loop(){
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
+const wait=(el,ev,ms=15000)=>new Promise((ok,no)=>{const to=setTimeout(()=>no(new Error('timed out reading the file')),ms);
+  el.addEventListener(ev,()=>{clearTimeout(to);ok()},{once:true});
+  el.addEventListener('error',()=>{clearTimeout(to);no(new Error('this format is not supported by the browser'))},{once:true})});
 $('file').onchange=async e=>{
   const file=e.target.files[0];if(!file||busy)return;busy=true;
   try{
-    await loadModel();
-    if(media&&isVideo)media.el.pause();
-    media=null;words=[];lines=[];tapIndex=-1;lastT=-1;audio=null;
-    isVideo=file.type.startsWith('video');
+    if(media&&isVideo){media.el.pause();media.el.remove()}
+    media=null;words=[];lines=[];tapIndex=-1;lastT=-1;audio=null;prev=null;$('share').hidden=true;
+    isVideo=file.type.startsWith('video')||/\.(mov|mp4|m4v|webm)$/i.test(file.name);
     const el=document.createElement(isVideo?'video':'img'),url=URL.createObjectURL(file);
-    await new Promise((ok,no)=>{el.onerror=()=>no(new Error('This file format is not supported by your browser'));
-      if(isVideo){el.playsInline=true;el.preload='auto';el.onloadeddata=ok}else el.onload=ok;el.src=url});
-    size(el.videoWidth||el.naturalWidth,el.videoHeight||el.naturalHeight);
-    media={el,file};grab();draw();
+    if(isVideo){
+      // iPhone only decodes frames for a video that is on the page and has started once
+      el.muted=true;el.playsInline=true;el.setAttribute('playsinline','');el.preload='auto';
+      el.style.cssText='position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none';
+      document.body.append(el);const ready=wait(el,'loadeddata');el.src=url;el.load();
+      el.play().catch(()=>{});await ready;el.pause();el.muted=false;
+      if(el.currentTime>0){const s=wait(el,'seeked');el.currentTime=0;await s}
+    }else{const ready=wait(el,'load');el.src=url;await ready}
+    statusEl.textContent='Loading the cutout model...';await loadModel();
+    await Promise.all(['700 50px Oswald','500 50px Oswald','700 50px "PT Serif"','400 50px "PT Serif"','italic 400 50px "PT Serif"'].map(f=>document.fonts.load(f))).catch(()=>{});
+    size(el.videoWidth||el.naturalWidth,el.videoHeight||el.naturalHeight,isVideo?1280:2200);
+    view.width=isVideo?720:1080;view.height=isVideo?1280:1920;
+    media={el,file};grab();
+    cropX=box?box.x+box.w/2:.5;cropY=box?box.y+box.h/2:.5;
+    // keep a full-frame 9:16 source exactly as shot
+    if(Math.abs(frame.width/frame.height-9/16)<.02)cropX=cropY=.5;
+    draw();
     $('play').disabled=$('seek').disabled=$('rec').disabled=!isVideo;$('png').disabled=false;
-    statusEl.textContent=isVideo?'Video ready. Pick a filter.':'Photo ready. Pick a filter.';
-  }catch(err){statusEl.textContent='Could not load: '+(err.message||err)+'. Check your internet and try again.'}
-  busy=false;
+    statusEl.textContent=isVideo?'Video ready. Press Play.':'Photo ready.';
+  }catch(err){statusEl.textContent='Could not load: '+(err.message||err)}
+  busy=false;e.target.value='';
 };
-$('play').onclick=()=>media.el.paused?media.el.play():media.el.pause();
+$('play').onclick=()=>media.el.paused?media.el.play().catch(e=>statusEl.textContent=e.message):media.el.pause();
 $('seek').oninput=e=>{media.el.currentTime=e.target.value/1000*media.el.duration};
-['title','sub','showLyrics'].forEach(id=>$(id).oninput=draw);
+$('showLyrics').oninput=draw;
 
 /* ---------- export ---------- */
-function save(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000)}
+function save(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
 $('png').onclick=()=>view.toBlob(b=>save(b,'textbehind.png'));
-$('rec').onclick=async()=>{
+$('share').onclick=()=>{const data={files:[lastFile]};
+  if(navigator.canShare&&navigator.canShare(data))navigator.share(data).catch(()=>{});else save(lastFile,lastFile.name)};
+// no await before play(): iPhone only allows sound when play starts directly from the tap
+$('rec').onclick=()=>{
   if(recorder)return;
-  const v=media.el,stream=view.captureStream(30);
-  try{ // add the original sound
-    if(!audio){const ac=new AudioContext(),src=ac.createMediaElementSource(v),out=ac.createMediaStreamDestination();
-      src.connect(out);src.connect(ac.destination);audio={ac,out}}
-    await audio.ac.resume();
-    audio.out.stream.getAudioTracks().forEach(t=>stream.addTrack(t));
-  }catch(e){statusEl.textContent='Exporting without sound.'}
-  const type=['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
-  const chunks=[];recorder=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:8e6});
-  recorder.ondataavailable=e=>chunks.push(e.data);
-  recorder.onstop=()=>{save(new Blob(chunks,{type}),'textbehind.'+(type.includes('mp4')?'mp4':'webm'));
-    recorder=null;$('rec').disabled=false;statusEl.textContent='Video saved to your downloads.'};
-  $('rec').disabled=true;v.pause();
-  if(v.currentTime>0){await new Promise(r=>{v.onseeked=r;v.currentTime=0});v.onseeked=null}
-  grab();draw();recorder.start(500);statusEl.textContent='Recording...';
-  v.onended=()=>{if(recorder&&recorder.state==='recording')recorder.stop()};
-  await v.play();
+  const v=media.el;$('share').hidden=true;
+  try{
+    const stream=view.captureStream(30);
+    try{if(!audio){const AC=window.AudioContext||window.webkitAudioContext,ac=new AC(),src=ac.createMediaElementSource(v),out=ac.createMediaStreamDestination();
+        src.connect(out);src.connect(ac.destination);audio={ac,out}}
+      audio.ac.resume();audio.out.stream.getAudioTracks().forEach(t=>stream.addTrack(t));
+    }catch(e){console.warn('no sound',e)}
+    const type=['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp9,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+    const chunks=[];recorder=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:8e6});
+    recorder.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+    recorder.onstop=()=>{const ext=type.includes('mp4')?'mp4':'webm';
+      lastFile=new File(chunks,'textbehind.'+ext,{type:type.split(';')[0]});
+      recorder=null;$('rec').disabled=false;$('share').hidden=false;statusEl.textContent='Done. Tap "Save / share video".'};
+    const stop=()=>{if(recorder&&recorder.state==='recording')recorder.stop()};
+    v.pause();v.currentTime=0;$('rec').disabled=true;statusEl.textContent='Recording... keep the screen on.';
+    v.addEventListener('ended',stop,{once:true});
+    v.play().then(()=>recorder.start(500)).catch(e=>{recorder=null;$('rec').disabled=false;statusEl.textContent='Could not record: '+e.message});
+  }catch(e){recorder=null;$('rec').disabled=false;statusEl.textContent='This browser cannot export video: '+e.message}
 };
 </script>
 </body>
